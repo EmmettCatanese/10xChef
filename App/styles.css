@@ -348,3 +348,18 @@
   @media (prefers-reduced-motion:reduce){
     *{animation:none !important; transition:none !important}
   }
+
+  /* ---------- "Why this aisle?" decision-tree explainer ---------- */
+  .why-btn{opacity:.55}
+  .gitem:hover .why-btn{opacity:1}
+  .why-intro{color:var(--muted); font-size:13px; margin:0 0 12px}
+  .why-path{list-style:none; margin:0; padding:0 0 0 12px; border-left:2px solid var(--line)}
+  .why-path li{display:flex; justify-content:space-between; gap:12px; font-size:13px; padding:4px 0 4px 10px; position:relative}
+  .why-path li::before{content:""; position:absolute; left:-17px; top:11px; width:8px; height:8px; border-radius:50%; background:var(--line-2)}
+  .why-path li.yes::before{background:var(--green)}
+  .why-path li.no{color:var(--faint)}
+  .why-path li.yes b{color:var(--green-700)}
+  .why-verdict{font-size:14px; margin:12px 0 0; padding:10px 12px; background:var(--green-100); border-radius:var(--r-sm)}
+  .pan-sugg.on{border-color:var(--green); color:#fff; background:var(--green)}
+  .why-stats{color:var(--faint); font-size:12px; margin:4px 0 0}
+  .why-reset{color:var(--tomato); font-size:12px; text-decoration:underline; padding:0}

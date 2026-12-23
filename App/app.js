@@ -4,7 +4,7 @@
    ============================================================ */
 
 /* ---------- Persistent storage helpers ---------- */
-const K = { recipes:'mise:recipes', plan:'mise:plan', checked:'mise:checked', layout:'mise:layout', pantry:'mise:pantry' };
+const K = { recipes:'mise:recipes', plan:'mise:plan', checked:'mise:checked', layout:'mise:layout', pantry:'mise:pantry', labels:'mise:labels' };
 
 /* Where the 10x Chef backend (FastAPI scraper) is running.
    Local testing:  http://127.0.0.1:8000
@@ -118,6 +118,10 @@ function pickItem(rest){
   while(cw.length>1 && DESC.has(cw[0].replace(/[^a-z\-]/g,''))) cw.shift();
   return cw.join(' ').trim();
 }
+/* the aisle decision tree (tree.js), retrained whenever the user corrects an aisle */
+let aisleModel = null;
+function retrainAisles(){ aisleModel = trainTree(state.labels); }
+function aisleOf(item){ return aisleModel ? decide(aisleModel, item).label : guessCategory(item); }
 const CAT_ORDER = ['Produce','Meat & Seafood','Dairy & Eggs','Bakery','Frozen','Pantry','Spices','Other'];
 
 /* Parse a free-text ingredient line into {quantity,unit,item,category,raw} */
@@ -184,10 +188,9 @@ function consolidate(instances){
   const groups = {};
   for(const ing of instances){
     const key = (ing.item||'').toLowerCase().trim();
-    if(!groups[key]) groups[key] = { item:ing.item, category:ing.category||guessCategory(ing.item), buckets:{}, sources:[] };
+    if(!groups[key]) groups[key] = { item:ing.item, category:aisleOf(ing.item), buckets:{}, sources:[] };
     const g = groups[key];
     g.sources.push(ing);
-    if(ing.category && g.category==='Other') g.category = ing.category;
     const u = normalizeUnit(ing.unit);
     const cat = unitCategory(u);
     if(!g.buckets[cat]) g.buckets[cat] = { ml:0, g:0, count:0, unit:u, metric:false, hasQty:false };
@@ -238,7 +241,7 @@ function rangeLabel(monday){ const days=weekDays(monday); const a=days[0],b=days
   return MON[a.getMonth()]+' '+a.getDate()+' – '+(sameMonth?'':MON[b.getMonth()]+' ')+b.getDate(); }
 
 /* ---------- State ---------- */
-const state = { view:'recipes', recipes:[], plan:{}, checked:{}, weekStart:getMonday(new Date()), expanded:{}, layout:CAT_ORDER.slice(), listMode:'aisle', pantry:[], recipeSearch:'' };
+const state = { view:'recipes', recipes:[], plan:{}, checked:{}, weekStart:getMonday(new Date()), expanded:{}, layout:CAT_ORDER.slice(), listMode:'aisle', pantry:[], labels:{}, recipeSearch:'' };
 const $ = s=>document.querySelector(s);
 function uid(){ return 'r'+Date.now().toString(36)+Math.random().toString(36).slice(2,6); }
 function esc(s){ return String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
@@ -488,6 +491,7 @@ function groceryRow(l, wk){
       <span class="name">${esc(l.item)}</span>
       ${l.combined?`<span class="combined">${l.recipeCount} recipes</span>`:''}
       <span class="amt">${esc(l.amount)}</span>
+      <button class="expand why-btn" data-act="why" data-item="${esc(l.item)}" title="Why this aisle?"><i class="ph ph-tree-structure"></i></button>
       ${l.sources.length>1?`<button class="expand" data-act="gexpand" data-key="${esc(exKey)}" title="Show breakdown">${ex?'<i class="ph ph-caret-up"></i>':'<i class="ph ph-caret-down"></i>'}</button>`:''}
     </div>
     <div class="breakdown ${ex?'open':''}">${breakdown}</div>
@@ -613,6 +617,30 @@ function renderLayoutEditor(){
     <div class="modal-body">
       <p style="color:var(--muted);font-size:13px;margin:0 0 14px">Arrange these sections in the order you walk your store, from the entrance to checkout. Your grocery list and route follow this order.</p>
       ${rows}
+    </div>`;
+}
+
+/* ---------- "Why this aisle?": show the tree's decision path, let the user correct it ---------- */
+function openWhy(item){ renderWhy(item); $('#scrim').classList.add('open'); }
+function renderWhy(item){
+  const d = decide(aisleModel, item);
+  const mine = state.labels[item];
+  const steps = d.path.map(p=>`<li class="${p.ans?'yes':'no'}"><span>Does it ${esc(describeFeature(p.feat))}?</span><b>${p.ans?'Yes':'No'}</b></li>`).join('');
+  const leafCounts = Object.entries(d.leaf.counts).sort((a,b)=>b[1]-a[1]).map(([c,n])=>`${n} ${esc(c)}`).join(', ');
+  const verdict = d.unknown
+    ? `None of these words appeared in training, so it goes in <b>Other</b>.`
+    : `Lands in a leaf holding ${leafCounts} → <b>${esc(d.label)}</b>.`;
+  const aisles = CAT_ORDER.map(c=>`<button class="pan-sugg ${c===d.label?'on':''}" data-act="teach" data-item="${esc(item)}" data-cat="${esc(c)}">${esc(c)}</button>`).join('');
+  const nMine = Object.keys(state.labels).length;
+  $('#modal').innerHTML = `
+    <div class="modal-head"><h3>Why “${esc(item)}” is in ${esc(d.label)}</h3><button class="btn-icon" data-act="close" style="color:var(--faint)"><i class="ph ph-x"></i></button></div>
+    <div class="modal-body">
+      <p class="why-intro">A small decision tree sorts your list. It asks yes/no questions about the name until it reaches an answer.${mine?' You taught it this one.':''}</p>
+      <ol class="why-path">${steps}</ol>
+      <p class="why-verdict">${verdict}</p>
+      <p class="why-intro" style="margin-top:14px">Wrong aisle? Pick the right one and the tree retrains on the spot.</p>
+      <div class="pan-suggs">${aisles}</div>
+      <p class="why-stats">${aisleModel.examples} examples · ${aisleModel.leaves} leaves · depth ${aisleModel.depth}${nMine?` · ${nMine} from you · <button class="why-reset" data-act="forget-labels">forget mine</button>`:''}</p>
     </div>`;
 }
 
@@ -845,6 +873,16 @@ document.addEventListener('click', async (e)=>{
     await save(K.checked,state.checked); const item=btn.closest('.gitem'); if(item) item.classList.toggle('done',!on); return; }
   if(act==='gexpand'){ const k=btn.dataset.key; state.expanded[k]=!state.expanded[k]; renderList(); return; }
   if(act==='list-mode'){ state.listMode=btn.dataset.m; renderList(); return; }
+  if(act==='why'){ openWhy(btn.dataset.item); return; }
+  if(act==='teach'){
+    const item=btn.dataset.item, cat=btn.dataset.cat;
+    state.labels[item]=cat; await save(K.labels,state.labels);
+    retrainAisles(); renderWhy(item); renderList();
+    const got = aisleOf(item);
+    toast(got===cat ? `Learned: ${item} → ${cat}` : `Retrained, but the tree still says ${got}`);
+    return;
+  }
+  if(act==='forget-labels'){ state.labels={}; await save(K.labels,state.labels); closeModal(); retrainAisles(); renderList(); toast('Forgot your aisle corrections'); return; }
   if(act==='open-layout'){ openLayoutEditor(); return; }
   if(act==='open-pantry'){ openPantryEditor(); return; }
   if(act==='pantry-add'){ const inp=$('#pantry-input'); const v=((inp&&inp.value)||'').trim().toLowerCase();
@@ -938,6 +976,8 @@ document.addEventListener('drop', async e=>{
   state.layout = state.layout.filter(c=>CAT_ORDER.includes(c));
   CAT_ORDER.forEach(c=>{ if(!state.layout.includes(c)) state.layout.push(c); });
   state.pantry = await load(K.pantry, []);
+  state.labels = await load(K.labels, {});
+  retrainAisles();
   // re-normalize any older units defensively
   state.recipes.forEach(r=>{ (r.ingredients||[]).forEach(i=>{ i.unit=normalizeUnit(i.unit); if(!i.category)i.category=guessCategory(i.item); }); });
   setView('plan');
